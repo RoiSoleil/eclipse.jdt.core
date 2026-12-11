@@ -49,8 +49,10 @@ import org.eclipse.jdt.internal.compiler.batch.ClasspathJsr199;
 import org.eclipse.jdt.internal.compiler.batch.CompilationUnit;
 import org.eclipse.jdt.internal.compiler.batch.FileSystem;
 import org.eclipse.jdt.internal.compiler.batch.FileSystem.Classpath;
+import org.eclipse.jdt.internal.compiler.batch.FileSystem.Classpath.PathKind;
 import org.eclipse.jdt.internal.compiler.batch.Main;
 import org.eclipse.jdt.internal.compiler.classfmt.ClassFileConstants;
+import org.eclipse.jdt.internal.compiler.env.IModule;
 import org.eclipse.jdt.internal.compiler.impl.CompilerOptions;
 import org.eclipse.jdt.internal.compiler.lookup.TypeConstants;
 import org.eclipse.jdt.internal.compiler.problem.AbortCompilationUnit;
@@ -511,6 +513,75 @@ public class EclipseCompilerImpl extends Main {
 		}
 	}
 	@Override
+	protected List<FileSystem.Classpath> handlePatchModuleClasspaths(List<FileSystem.Classpath> knownClasspaths) {
+		List<FileSystem.Classpath> result = new ArrayList<>();
+		try {
+			if (!this.fileManager.hasLocation(StandardLocation.PATCH_MODULE_PATH)) {
+				return result;
+			}
+			Iterable<Set<Location>> allLocations = this.fileManager.listLocationsForModules(StandardLocation.PATCH_MODULE_PATH);
+			if (allLocations == null) {
+				return result;
+			}
+			for (Set<Location> locations : allLocations) {
+				if (locations == null) {
+					continue;
+				}
+				for (Location location : locations) {
+					String moduleName;
+					try {
+						moduleName = this.fileManager.inferModuleName(location);
+					} catch (RuntimeException e) {
+						continue;
+					}
+					if (moduleName == null) {
+						continue;
+					}
+					try {
+						IModule module = findPatchModule(moduleName, knownClasspaths);
+						if (module == null) {
+							continue;
+						}
+						if (this.fileManager instanceof StandardJavaFileManager standardManager) {
+							Iterable<? extends Path> paths;
+							try {
+								paths = standardManager.getLocationAsPaths(location);
+							} catch (RuntimeException e) {
+								continue;
+							}
+							if (paths != null) {
+								for (Path path : paths) {
+									Classpath classpath = patchModuleClasspath(path.toFile(), module);
+									if (classpath != null) {
+										result.add(classpath);
+									}
+								}
+							}
+						} else {
+							Classpath classpath = new ClasspathJsr199(this.fileManager, location,
+									this.compilationUnits == null ? null : new HashSet<>(this.compilationUnits), this::getNewParser,
+									EnumSet.of(JavaFileObject.Kind.CLASS, JavaFileObject.Kind.SOURCE));
+							classpath.acceptModule(module);
+							classpath.setPathKind(PathKind.PATCH_MODULE);
+							result.add(classpath);
+						}
+					} catch (RuntimeException e) {
+						this.logger.logException(e);
+						continue;
+					}
+				}
+			}
+		} catch (IOException e) {
+			throw new IllegalArgumentException(e);
+		} catch (UnsupportedOperationException e) {
+			return result;
+		} catch (RuntimeException e) {
+			this.logger.logException(e);
+			return result;
+		}
+		return result;
+	}
+	@Override
 	protected void handleSingleModuleCompilation() {
 		if (!this.fileManager.hasLocation(StandardLocation.MODULE_SOURCE_PATH)) {
 			super.handleSingleModuleCompilation();
@@ -780,6 +851,7 @@ public class EclipseCompilerImpl extends Main {
 			if (!havePlatformPaths) fileSystemClasspaths.addAll(this.handleBootclasspath(null, null));
 			if (!haveClassPaths) fileSystemClasspaths.addAll(this.handleClasspath(null, null));
 		}
+		fileSystemClasspaths.addAll(handlePatchModuleClasspaths(fileSystemClasspaths));
 		fileSystemClasspaths = FileSystem.ClasspathNormalizer.normalize(fileSystemClasspaths);
 		final int size = fileSystemClasspaths.size();
 		if (size != 0) {

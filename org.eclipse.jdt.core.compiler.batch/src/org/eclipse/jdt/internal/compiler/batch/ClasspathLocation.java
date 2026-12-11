@@ -100,7 +100,8 @@ public abstract class ClasspathLocation implements FileSystem.Classpath,
 		final int prime = 31;
 		int result = 1;
 		result = prime * result + this.getMode();
-		result = prime * result + ((this.path == null) ? 0 : this.path.hashCode());
+		String path = getPath();
+		result = prime * result + ((path == null) ? 0 : path.hashCode());
 		return result;
 	}
 	@Override
